@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Luxury Particle Christmas - Gesture Control</title>
+    
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&family=Tangerine:wght@700&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --emerald: #022b1c;
+            --gold: #d4af37;
+        }
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Cinzel', serif;
+            color: var(--gold);
+        }
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1;
+        }
+        #video-input {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            width: 160px;
+            height: 120px;
+            border-radius: 10px;
+            border: 2px solid var(--gold);
+            z-index: 2;
+            opacity: 0.7;
+            transform: scaleX(-1); /* Mirror */
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 3;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            text-shadow: 0 0 10px rgba(212, 175, 55, 0.5);
+        }
+        .loader {
+            font-size: 2rem;
+            letter-spacing: 0.2em;
+            animation: pulse 2s infinite;
+        }
+        .instructions {
+            position: absolute;
+            bottom: 30px;
+            right: 30px;
+            text-align: right;
+            font-size: 0.9rem;
+            line-height: 1.6;
+            opacity: 0.8;
+            background: rgba(0,0,0,0.6);
+            padding: 20px;
+            border: 1px solid var(--gold);
+            border-radius: 4px;
+        }
+        .key { color: #fff; font-weight: bold; }
+        @keyframes pulse {
+            0% { opacity: 0.4; }
+            50% { opacity: 1; }
+            100% { opacity: 0.4; }
+        }
+        /* Hide UI when loaded */
+        .hidden { display: none !important; }
+    </style>
+
+    <!-- Import Map for Three.js & MediaPipe -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+            "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/+esm"
+        }
+    }
+    </script>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    <video id="video-input" playsinline autoplay muted></video>
+    
+    <div id="ui-layer">
+        <div id="loader" class="loader">INITIALIZING MAGIC...</div>
+        <div id="instructions" class="instructions hidden">
+            <div><span class="key">Fist ✊</span> : Tree Form</div>
+            <div><span class="key">Open Palm ✋</span> : Disperse</div>
+            <div><span class="key">Pinch 👌</span> : Heart Shape</div>
+            <div><span class="key">Victory ✌️</span> : Greeting</div>
+            <div style="margin-top:10px; font-size: 0.8em; color: #aaa;">Move hand to control position</div>
+        </div>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+
+        // --- Configuration ---
+        const CONFIG = {
+            particleCount: 8000,
+            snowCount: 1000,
+            treeColor: new THREE.Color('#0f4f28'), // Deep Emerald
+            goldColor: new THREE.Color('#FFD700'),
+            trunkColor: new THREE.Color('#3b2715'),
+            lerpSpeed: 0.08, // How fast particles move to target
+            bloomStrength: 1.5,
+            bloomRadius: 0.8,
+            bloomThreshold: 0.1
+        };
+
+        // --- State Management ---
+        const state = {
+            mode: 'tree', // tree, heart, text, explode
+            targetPos: new THREE.Vector3(0, -10, 0), // Base position
+            handDetected: false,
+            gesture: 'None'
+        };
+
+        // --- 3D Scene Setup ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x050505, 0.005);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 0, 45);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.toneMapping = THREE.ReinhardToneMapping;
+        container.appendChild(renderer.domElement);
+
+        // --- Post Processing (Bloom) ---
+        const renderScene = new RenderPass(scene, camera);
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = CONFIG.bloomThreshold;
+        bloomPass.strength = CONFIG.bloomStrength;
+        bloomPass.radius = CONFIG.bloomRadius;
+
+        const composer = new EffectComposer(renderer);
+        composer.addPass(renderScene);
+        composer.addPass(bloomPass);
+
+        // --- Particle System Class ---
+        class MagicParticles {
+            constructor() {
+                this.geometry = new THREE.BufferGeometry();
+                this.positions = new Float32Array(CONFIG.particleCount * 3);
+                this.colors = new Float32Array(CONFIG.particleCount * 3);
+                this.sizes = new Float32Array(CONFIG.particleCount);
+                this.targets = new Float32Array(CONFIG.particleCount * 3); // Where they want to go
+                
+                // Shapes Data
+                this.shapes = {
+                    tree: [],
+                    heart: [],
+                    text: [],
+                    explode: []
+                };
+
+                this.initMaterials();
+                this.generateShapes();
+                this.initParticles();
+            }
+
+            initMaterials() {
+                // Shader for circular particles with vertex colors
+                const sprite = new THREE.TextureLoader().load('https://threejs.org/examples/textures/sprites/disc.png');
+                
+                this.material = new THREE.PointsMaterial({
+                    size: 0.8,
+                    vertexColors: true,
+                    map: sprite,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false,
+                    transparent: true,
+                    opacity: 0.9
+                });
+
+                this.mesh = new THREE.Points(this.geometry, this.material);
+                scene.add(this.mesh);
+            }
+
+            generateShapes() {
+                // 1. Tree Shape (Cone + Trunk)
+                for (let i = 0; i < CONFIG.particleCount; i++) {
+                    // Tree foliage (85% of particles)
+                    if (i < CONFIG.particleCount * 0.85) {
+                        const y = Math.random() * 30; // Height 0 to 30
+                        const radius = (30 - y) * 0.4 * Math.random(); 
+                        const angle = Math.random() * Math.PI * 2;
+                        
+                        this.shapes.tree.push(
+                            Math.cos(angle) * radius,
+                            y - 15, // Center vertically
+                            Math.sin(angle) * radius
+                        );
+                    } else {
+                        // Trunk (15%)
+                        const y = Math.random() * 8;
+                        const radius = Math.random() * 1.5;
+                        const angle = Math.random() * Math.PI * 2;
+                        this.shapes.tree.push(
+                            Math.cos(angle) * radius,
+                            y - 23, // Below foliage
+                            Math.sin(angle) * radius
+                        );
+                    }
+                }
+
+                // 2. Heart Shape
+                for (let i = 0; i < CONFIG.particleCount; i++) {
+                    const phi = Math.random() * Math.PI * 2;
+                    const theta = Math.random() * Math.PI;
+                    // Heart formula approx
+                    // x = 16sin^3(t)
+                    // y = 13cos(t) - 5cos(2t) - 2cos(3t) - cos(4t)
+                    // We adapt a 3D volume version
+                    
+                    const t = Math.random() * Math.PI * 2;
+                    const r = Math.random(); // Fill volume
+                    
+                    // Simple parametric heart
+                    const x = 16 * Math.pow(Math.sin(t), 3);
+                    const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                    const z = (Math.random() - 0.5) * 6; // Thickness
+
+                    const scale = 0.8;
+                    this.shapes.heart.push(x * scale, y * scale, z * scale);
+                }
+
+                // 3. Text Shape ("Merry Christmas")
+                // Generate points from canvas
+                const textPoints = this.sampleText("Merry\nChristmas");
+                for (let i = 0; i < CONFIG.particleCount; i++) {
+                    const p = textPoints[i % textPoints.length];
+                    this.shapes.text.push(p.x, p.y, p.z);
+                }
+            }
+
+            sampleText(text) {
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                canvas.width = 400;
+                canvas.height = 200;
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.font = 'Bold 60px "Times New Roman"';
+                ctx.fillStyle = '#fff';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                
+                const lines = text.split('\n');
+                lines.forEach((line, index) => {
+                    ctx.fillText(line, canvas.width / 2, canvas.height / 2 + (index * 70 - 35));
+                });
+
+                const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+                const points = [];
+                // Sampling step
+                for (let y = 0; y < canvas.height; y += 2) {
+                    for (let x = 0; x < canvas.width; x += 2) {
+                        const alpha = data[(y * canvas.width + x) * 4]; // Red channel
+                        if (alpha > 128) {
+                            points.push({
+                                x: (x - canvas.width / 2) * 0.15,
+                                y: -(y - canvas.height / 2) * 0.15, // Flip Y
+                                z: (Math.random() - 0.5) * 2
+                            });
+                        }
+                    }
+                }
+                if (points.length === 0) return [{x:0, y:0, z:0}];
+                return points;
+            }
+
+            initParticles() {
+                const colorObj = new THREE.Color();
+
+                for (let i = 0; i < CONFIG.particleCount; i++) {
+                    this.positions[i * 3] = (Math.random() - 0.5) * 100;
+                    this.positions[i * 3 + 1] = (Math.random() - 0.5) * 100;
+                    this.positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
+
+                    this.targets[i*3] = this.shapes.tree[i*3];
+                    this.targets[i*3+1] = this.shapes.tree[i*3+1];
+                    this.targets[i*3+2] = this.shapes.tree[i*3+2];
+
+                    // Coloring Logic
+                    // Base: Green or Brown for tree
+                    let isTrunk = i >= CONFIG.particleCount * 0.85;
+                    
+                    if (isTrunk) {
+                        colorObj.set(CONFIG.trunkColor);
+                    } else {
+                        colorObj.set(CONFIG.treeColor);
+                        // Add variation
+                        colorObj.offsetHSL(0, (Math.random()-0.5)*0.2, (Math.random()-0.5)*0.1);
+                        
+                        // Lights (10% of foliage)
+                        if (Math.random() > 0.9) {
+                            const lightColors = [0xff0000, 0x0000ff, 0xffff00, 0xff00ff, 0xffffff];
+                            colorObj.setHex(lightColors[Math.floor(Math.random() * lightColors.length)]);
+                            this.sizes[i] = 1.5; // Bigger lights
+                        } else {
+                            this.sizes[i] = Math.random() * 0.5 + 0.3;
+                        }
+                    }
+                    
+                    this.colors[i*3] = colorObj.r;
+                    this.colors[i*3+1] = colorObj.g;
+                    this.colors[i*3+2] = colorObj.b;
+                }
+
+                this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+                this.geometry.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
+                this.geometry.setAttribute('size', new THREE.BufferAttribute(this.sizes, 1)); // We'd need a custom shader for size per particle, but scaling whole points material is easier for single file.
+                // Note: Standard PointsMaterial uses one size. For variable size we need ShaderMaterial, 
+                // but to keep it simple, we simulate depth with fog and bloom.
+            }
+
+            update(time) {
+                const positions = this.geometry.attributes.position.array;
+                const colors = this.geometry.attributes.color.array;
+                
+                // Determine source shape based on mode
+                let sourceArr = this.shapes.tree; // default
+                if (state.mode === 'heart') sourceArr = this.shapes.heart;
+                if (state.mode === 'text') sourceArr = this.shapes.text;
+                
+                // Offset based on hand position
+                const offsetX = state.targetPos.x;
+                const offsetY = state.targetPos.y;
+                const offsetZ = state.targetPos.z;
+
+                for (let i = 0; i < CONFIG.particleCount; i++) {
+                    const ix = i * 3;
+                    const iy = i * 3 + 1;
+                    const iz = i * 3 + 2;
+
+                    // Calculate target geometry position
+                    let tx, ty, tz;
+
+                    if (state.mode === 'explode') {
+                        // Explode: Move away from center
+                        tx = positions[ix] * 1.02 + (Math.random()-0.5);
+                        ty = positions[iy] * 1.02 + (Math.random()-0.5);
+                        tz = positions[iz] * 1.02 + (Math.random()-0.5);
+                    } else {
+                        // Get shape target
+                        // Wrap around if shape array is smaller than particle count (for text)
+                        const sIx = ix % sourceArr.length;
+                        const sIy = iy % sourceArr.length;
+                        const sIz = iz % sourceArr.length;
+
+                        tx = sourceArr[sIx] + offsetX;
+                        ty = sourceArr[sIy] + offsetY;
+                        tz = sourceArr[sIz] + offsetZ;
+
+                        // Add subtle swaying/breathing
+                        const sway = Math.sin(time * 2 + positions[iy] * 0.1) * 0.2;
+                        tx += sway;
+                    }
+
+                    // Lerp position
+                    positions[ix] += (tx - positions[ix]) * CONFIG.lerpSpeed;
+                    positions[iy] += (ty - positions[iy]) * CONFIG.lerpSpeed;
+                    positions[iz] += (tz - positions[iz]) * CONFIG.lerpSpeed;
+
+                    // Light blinking effect
+                    // If this particle is a "light" (we can infer from index or color, keeping it simple: random check based on ID)
+                    if (i % 10 === 0) {
+                        const blink = (Math.sin(time * 3 + i) + 1) / 2; // 0 to 1
+                        if (state.mode === 'tree') {
+                           // Enhance brightness for lights
+                           // Simple implementation: this requires modifying attributes, skipping for per-frame perf optimization in vanilla JS without custom shaders
+                        }
+                    }
+                }
+                
+                this.geometry.attributes.position.needsUpdate = true;
+            }
+        }
+
+        // --- Snow System ---
+        class SnowSystem {
+            constructor() {
+                const geometry = new THREE.BufferGeometry();
+                const positions = [];
+                for(let i=0; i<CONFIG.snowCount; i++) {
+                    positions.push(
+                        (Math.random()-0.5)*100,
+                        (Math.random()-0.5)*100,
+                        (Math.random()-0.5)*100
+                    );
+                }
+                geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+                const material = new THREE.PointsMaterial({
+                    color: 0xffffff,
+                    size: 0.4,
+                    transparent: true,
+                    opacity: 0.6,
+                    blending: THREE.AdditiveBlending
+                });
+                this.mesh = new THREE.Points(geometry, material);
+                scene.add(this.mesh);
+            }
+            update() {
+                const positions = this.mesh.geometry.attributes.position.array;
+                for(let i=0; i<CONFIG.snowCount; i++) {
+                    let y = positions[i*3+1];
+                    y -= 0.1; // fall down
+                    if(y < -50) y = 50;
+                    positions[i*3+1] = y;
+                    
+                    // drift
+                    positions[i*3] += Math.sin(Date.now()*0.001 + i)*0.02;
+                }
+                this.mesh.geometry.attributes.position.needsUpdate = true;
+            }
+        }
+
+        // --- Star Topper ---
+        const starGeo = new THREE.OctahedronGeometry(1.5, 0);
+        const starMat = new THREE.MeshBasicMaterial({ color: 0xFFD700, wireframe: true });
+        const star = new THREE.Mesh(starGeo, starMat);
+        const starGlowGeo = new THREE.OctahedronGeometry(0.8, 2);
+        const starGlowMat = new THREE.MeshBasicMaterial({ color: 0xFFFFFF });
+        const starGlow = new THREE.Mesh(starGlowGeo, starGlowMat);
+        star.add(starGlow);
+        scene.add(star);
+
+        // --- Objects Initialization ---
+        const particles = new MagicParticles();
+        const snow = new SnowSystem();
+
+        // --- MediaPipe Logic ---
+        const video = document.getElementById('video-input');
+        let handLandmarker = undefined;
+        let lastVideoTime = -1;
+
+        const createHandLandmarker = async () => {
+            const vision = await FilesetResolver.forVisionTasks(
+                "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+            );
+            handLandmarker = await HandLandmarker.createFromOptions(vision, {
+                baseOptions: {
+                    modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                    delegate: "GPU"
+                },
+                runningMode: "VIDEO",
+                numHands: 1
+            });
+            
+            // UI Update
+            document.getElementById('loader').classList.add('hidden');
+            document.getElementById('instructions').classList.remove('hidden');
+        };
+
+        const startWebcam = async () => {
+            const constraints = { video: { width: 640, height: 480 } };
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            video.srcObject = stream;
+            video.addEventListener("loadeddata", predictWebcam);
+        };
+
+        // --- Gesture Recognition Helpers ---
+        function detectGesture(landmarks) {
+            // landmarks: array of 21 {x, y, z}
+            const thumbTip = landmarks[4];
+            const indexTip = landmarks[8];
+            const middleTip = landmarks[12];
+            const ringTip = landmarks[16];
+            const pinkyTip = landmarks[20];
+            const wrist = landmarks[0];
+
+            // Helper: distance between two points
+            const dist = (p1, p2) => Math.sqrt(Math.pow(p1.x-p2.x, 2) + Math.pow(p1.y-p2.y, 2));
+
+            // 1. Pinch (Heart) -> Thumb and Index very close
+            if (dist(thumbTip, indexTip) < 0.05) return 'Pinch';
+
+            // 2. Fist -> All fingers close to wrist (simple check: tips below PIP joints usually, but distance to wrist works)
+            // Using average distance to wrist for fingertips 8,12,16,20
+            const avgDist = (dist(indexTip, wrist) + dist(middleTip, wrist) + dist(ringTip, wrist) + dist(pinkyTip, wrist)) / 4;
+            if (avgDist < 0.3) return 'Fist';
+
+            // 3. Victory -> Index & Middle extended, others curled
+            // Check if Index and Middle are far from wrist, Ring and Pinky are close
+            if (dist(indexTip, wrist) > 0.4 && dist(middleTip, wrist) > 0.4 && 
+                dist(ringTip, wrist) < 0.35 && dist(pinkyTip, wrist) < 0.35) {
+                return 'Victory';
+            }
+
+            // 4. Open Palm -> All extended
+            return 'Open';
+        }
+
+        async function predictWebcam() {
+            if (!handLandmarker) return;
+            
+            let startTimeMs = performance.now();
+            if (lastVideoTime !== video.currentTime) {
+                lastVideoTime = video.currentTime;
+                const results = handLandmarker.detectForVideo(video, startTimeMs);
+
+                if (results.landmarks && results.landmarks.length > 0) {
+                    const landmarks = results.landmarks[0];
+                    const gesture = detectGesture(landmarks);
+                    state.gesture = gesture;
+                    state.handDetected = true;
+
+                    // Map Hand Position to 3D World
+                    // Hand coordinates are 0-1 (normalized). 0.5 is center.
+                    // We map x: 0..1 to -20..20
+                    const palm = landmarks[9]; // Middle finger knuckle (center of hand)
+                    const x = (0.5 - palm.x) * 50; // Invert X for mirror effect
+                    const y = (0.5 - palm.y) * 30;
+                    
+                    // Smooth movement for target
+                    state.targetPos.lerp(new THREE.Vector3(x, y, 0), 0.1);
+
+                    // Map Gesture to Mode
+                    if (gesture === 'Open') state.mode = 'explode';
+                    else if (gesture === 'Fist') state.mode = 'tree';
+                    else if (gesture === 'Pinch') state.mode = 'heart';
+                    else if (gesture === 'Victory') state.mode = 'text';
+
+                } else {
+                    state.handDetected = false;
+                    // Reset slowly to center
+                    state.targetPos.lerp(new THREE.Vector3(0, -10, 0), 0.05);
+                    state.mode = 'tree';
+                }
+            }
+            window.requestAnimationFrame(predictWebcam);
+        }
+
+        // --- Main Animation Loop ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const time = clock.getElapsedTime();
+
+            // Update particles
+            particles.update(time);
+            snow.update();
+
+            // Animate Star
+            if (state.mode === 'tree' && !state.handDetected) {
+                // If tree is at rest, put star on top
+                star.position.lerp(new THREE.Vector3(0, 16, 0), 0.1);
+                star.visible = true;
+            } else if (state.mode === 'tree') {
+                // Follow hand top
+                star.position.lerp(new THREE.Vector3(state.targetPos.x, state.targetPos.y + 16, state.targetPos.z), 0.1);
+                star.visible = true;
+            } else {
+                star.visible = false;
+            }
+            star.rotation.y = time;
+            star.rotation.z = Math.sin(time)*0.2;
+            const sScale = 1 + Math.sin(time*3)*0.2;
+            star.scale.set(sScale, sScale, sScale);
+
+            // Render with Bloom
+            composer.render();
+        }
+
+        // --- Handle Resize ---
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // --- Start ---
+        createHandLandmarker().then(() => {
+            startWebcam();
+            animate();
+        });
+
+    </script>
+</body>
+</html>
